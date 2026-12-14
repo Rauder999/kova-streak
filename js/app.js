@@ -1557,7 +1557,7 @@ const VAULT_ITEMS = [
   { id: 'score', tier: 'gold', name: 'Score point', stock: 'STACKS', fx: '[ +1 DONE · THIS MONTH ]',
     desc: "+1 day to this month's Done score, straight into the ranking. Shows a gold mark by your Done count." },
   { id: 'shield', tier: 'silver', name: 'Streak Shield', stock: '1 HELD AT A TIME', fx: '[ ABSORBS ONE MISS ]',
-    desc: 'If a day ends with nothing played, the shield turns it into a rest day at 03:30. Automatic, held until it fires.' },
+    desc: 'If a day ends without the quest closed, the shield turns it into a rest day at 03:30. Automatic, held until it fires.' },
   { id: 'voucher', tier: 'bronze', name: 'Extra rest day', stock: '1 PER MONTH', fx: '[ +1 REST DAY OVER QUOTA ]',
     desc: 'One rest day above the weekly limit. One use per calendar month.' },
   { id: 'frame', tier: 'steel', name: 'Frame of Honor', stock: 'EXTENDS', fx: '[ +7 DAYS · GOLD FRAME ]',

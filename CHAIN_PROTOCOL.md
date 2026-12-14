@@ -52,12 +52,17 @@ inventory in KV. Launch catalog:
 | --- | --- | --- |
 | Frame of Honor | An OPERATOR frame around your avatar on the leaderboard for 7 days. Pure prestige. | 5 links |
 | Extra rest day | A one-use voucher: schedule ONE rest day ignoring the 2-per-week quota. At most one voucher used per calendar month, so a single week of the month can reach 3 rest days and no week can ever exceed that. | 12 links |
-| Streak Shield | Held in inventory (max 1). If a day ends with NOTHING played, at 03:30 group time the shield auto-converts that day into a rest day: streak survives, day is not credited as done. Consumption is public: the digest reports it. | 15 links |
+| Streak Shield | Held in inventory (max 1). If a day ends with the quest UNCLOSED, at 03:30 group time the shield auto-converts that day into a rest day: streak survives, day is not credited as done. Consumption is public: the digest reports it. | 15 links |
 
 Shield notes: it fires only after the 3-hour night grace window has
 closed (no double-crediting confusion), it is consumed automatically
 (no choosing to save it), and the digest line keeps it honest:
 `[X's Streak Shield absorbed the miss. The chain of days holds.]`
+
+Partial days count as misses (changed 2026-12-13). The shield used to
+skip any day with at least one run on it, which saved the player who
+never showed up and let the streak of the one who played 13 of 15 die.
+Only a day the player closed themselves has nothing left to absorb.
 
 ## 4. Messaging (replaces individual announces)
 

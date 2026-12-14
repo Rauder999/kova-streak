@@ -973,7 +973,7 @@ async function announceChainForged(env, members, delta, rescue, perfect) {
   } catch { /* the post is not critical */ }
 }
 
-// 03:30 group time: a held Streak Shield converts yesterday's zero-run day
+// 03:30 group time: a held Streak Shield converts yesterday's missed day
 // into a rest day. Public: the digest reports every absorb.
 async function shieldSweep(env) {
   const today = groupDate(env);
@@ -985,7 +985,11 @@ async function shieldSweep(env) {
     const doc = await env.KOVA.get(k.name, 'json');
     if (!doc || !doc.shield) continue;
     const rec = await env.KOVA.get(`completion:${uid}:${target}`, 'json');
-    if (rec && rec.completedRuns > 0) continue; // played something: the day is theirs to own
+    // Anything short of a closed day is what the shield is for (per Rauder,
+    // 2026-12-13). It used to skip a day with any runs on it, which saved the
+    // player who never showed up and let the streak of the one who played 13
+    // of 15 die. Only a day they closed themselves has nothing to absorb.
+    if (rec && rec.done) continue;
     const rest = (await env.KOVA.get(`rest:${uid}`, 'json')) || [];
     if (rest.includes(target)) continue;
     rest.push(target);
