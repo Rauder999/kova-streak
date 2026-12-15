@@ -203,6 +203,31 @@ async function listAll(env, prefix) {
   return out;
 }
 
+// Passed as the fallback where a document is about to be written back, so the
+// caller can tell "this key holds nothing" from "this key holds something I
+// could not read" and skip rather than overwrite what it held.
+const UNREADABLE = Symbol('unreadable KV document');
+
+// KV hands back whatever bytes were put under a key, and get(key, 'json')
+// THROWS when they are not valid JSON. On 2026-12-13 one hand-written value
+// carried a UTF-8 BOM and took the entire leaderboard and chain down with it,
+// because those pages read every player's documents in one pass: one bad
+// document, nobody sees anything.
+//
+// Reads that span other people go through here. A broken document reads as
+// missing, loudly in the logs, and the rest of the group still renders.
+// Read-modify-write paths deliberately do NOT use this with a default value:
+// there a broken document must fail the request or skip the player, never be
+// replaced by a default that erases what it held.
+async function readJson(env, key, fallback = null) {
+  try {
+    return await env.KOVA.get(key, 'json');
+  } catch (err) {
+    console.error(`[kv] ${key} does not hold valid JSON, reading it as missing: ${err && err.message}`);
+    return fallback;
+  }
+}
+
 // Every profile write goes through this so the metadata mirror (what the
 // list-based group view reads) never drops a Roster flag.
 function profileMeta(profile) {
@@ -297,7 +322,7 @@ async function buildStandings(env, month, opts = {}) {
     const recs = byUser.get(u.userId) || {};
     return Object.values(recs).some((r) => r.done || r.completedRuns > 0);
   });
-  const restLists = await Promise.all(users.map((u) => env.KOVA.get(`rest:${u.userId}`, 'json')));
+  const restLists = await Promise.all(users.map((u) => readJson(env, `rest:${u.userId}`, [])));
 
   // Chain Protocol: link balances and active Frames of Honor ride the
   // metadata of their keys, so the whole board costs two list calls.
@@ -389,7 +414,7 @@ async function getChainPairs(env, date) {
     let lastDone = null;
     for (const [d, r] of Object.entries(recs)) if (r.done && d < win.start && (!lastDone || d > lastDone)) lastDone = d;
     if (!lastDone) continue;
-    const rest = new Set((await env.KOVA.get(`rest:${u.userId}`, 'json')) || []);
+    const rest = new Set((await readJson(env, `rest:${u.userId}`, [])) || []);
     idleAtStart.set(u.userId, countIdle(lastDone, shiftDate(win.start, -1), rest));
   }
   const pool = allUsers.filter((u) => idleAtStart.has(u.userId) && idleAtStart.get(u.userId) <= ROSTER.pairIdle);
@@ -481,9 +506,9 @@ async function putVault(env, uid, doc) {
 // scheduled rest on it, or left the group entirely.
 async function memberDayStatus(env, uid, date, userMap) {
   if (!userMap.has(uid)) return 'held';
-  const rec = await env.KOVA.get(`completion:${uid}:${date}`, 'json');
+  const rec = await readJson(env, `completion:${uid}:${date}`);
   if (rec && rec.done) return 'done';
-  const rest = (await env.KOVA.get(`rest:${uid}`, 'json')) || [];
+  const rest = (await readJson(env, `rest:${uid}`, [])) || [];
   if (rest.includes(date)) return 'held';
   return 'waiting';
 }
@@ -982,15 +1007,19 @@ async function shieldSweep(env) {
   const used = [];
   for (const k of vaultKeys) {
     const uid = k.name.slice('vault:'.length);
-    const doc = await env.KOVA.get(k.name, 'json');
+    // one player whose documents cannot be read must not stop the sweep for
+    // everyone after them, and must never be written over with a default
+    const doc = await readJson(env, k.name);
     if (!doc || !doc.shield) continue;
-    const rec = await env.KOVA.get(`completion:${uid}:${target}`, 'json');
+    const rec = await readJson(env, `completion:${uid}:${target}`);
     // Anything short of a closed day is what the shield is for (per Rauder,
     // 2026-12-13). It used to skip a day with any runs on it, which saved the
     // player who never showed up and let the streak of the one who played 13
     // of 15 die. Only a day they closed themselves has nothing to absorb.
     if (rec && rec.done) continue;
-    const rest = (await env.KOVA.get(`rest:${uid}`, 'json')) || [];
+    const stored = await readJson(env, `rest:${uid}`, UNREADABLE);
+    if (stored === UNREADABLE) continue; // their rest days are there, just unreadable: leave them alone
+    const rest = stored || [];
     if (rest.includes(target)) continue;
     rest.push(target);
     rest.sort();
@@ -1082,7 +1111,9 @@ async function rosterSweep(env) {
     }
     if (served < today && p.silentDays >= ROSTER.removeIdle) {
       const key = `user:${p.userId}`;
-      const profile = (await env.KOVA.get(key, 'json')) || { displayName: p.displayName, avatar: p.avatar, joinedDate: p.joinedDate };
+      const stored = await readJson(env, key, UNREADABLE);
+      if (stored === UNREADABLE) continue; // rather leave them on the roster than overwrite a profile we cannot read
+      const profile = stored || { displayName: p.displayName, avatar: p.avatar, joinedDate: p.joinedDate };
       profile.inactiveSince = today;
       await env.KOVA.put(key, JSON.stringify(profile), { metadata: profileMeta(profile) });
       await env.KOVA.delete(marker);
@@ -1204,7 +1235,7 @@ async function trialStandings(env, trial) {
     const eligible = crownEligible(bl);
     // the window best: what the client reported, or a best the server saw
     // land inside the window (a client that has not re-synced yet)
-    const pb = await env.KOVA.get(`pb:${u.userId}`, 'json');
+    const pb = await readJson(env, `pb:${u.userId}`);
     const held = pb && pb[trial.scenario];
     const heldDay = held && held.s > 0 ? groupDate(env, held.at || 0) : null;
     const heldInside = heldDay && heldDay >= trial.start && heldDay <= trial.last ? held.s : 0;
@@ -1850,8 +1881,10 @@ async function handleApi(request, env, url, cors, ctx) {
     const today = groupDate(env);
     const { users } = await loadGroup(env);
     const active = users.filter((u) => !u.inactive).sort((a, b) => a.displayName.localeCompare(b.displayName));
-    const lists = await Promise.all(active.map((u) => env.KOVA.get(`rest:${u.userId}`, 'json')));
-    const vaults = await Promise.all(active.map((u) => getVault(env, u.userId)));
+    const lists = await Promise.all(active.map((u) => readJson(env, `rest:${u.userId}`, [])));
+    // not getVault: this reads everybody, so one unreadable vault must not
+    // empty the admin's whole Rest days window
+    const vaults = await Promise.all(active.map((u) => readJson(env, `vault:${u.userId}`, {}).then((v) => v || {})));
     return json({
       today,
       quota: REST_QUOTA_PER_WEEK,
@@ -1966,7 +1999,7 @@ async function handleApi(request, env, url, cors, ctx) {
     const { users, byUser } = await loadGroup(env);
     const removed = [];
     for (const u of users.filter((x) => x.inactive)) {
-      const profile = (await env.KOVA.get(`user:${u.userId}`, 'json')) || {};
+      const profile = (await readJson(env, `user:${u.userId}`, {})) || {};
       let lastDone = null;
       for (const [d, r] of Object.entries(byUser.get(u.userId) || {})) if (r.done && (!lastDone || d > lastDone)) lastDone = d;
       removed.push({ userId: u.userId, displayName: u.displayName, avatar: u.avatar, inactiveSince: profile.inactiveSince || null, lastDone });
@@ -2066,7 +2099,9 @@ async function refreshProfiles(env) {
       });
       if (!res.ok) continue;
       const u = await res.json();
-      const prev = (await env.KOVA.get(k.name, 'json')) || {};
+      const stored = await readJson(env, k.name, UNREADABLE);
+      if (stored === UNREADABLE) continue; // a profile we cannot read is not one to rewrite from Discord
+      const prev = stored || {};
       const displayName = u.global_name || u.username || prev.displayName;
       const avatar = u.avatar ? `https://cdn.discordapp.com/avatars/${uid}/${u.avatar}.png?size=64` : null;
       if (displayName === prev.displayName && avatar === prev.avatar) continue;
@@ -2397,7 +2432,7 @@ async function postDigest(env) {
   // (pb records with the i flag, history baselines do not count)
   let distinction = null;
   try {
-    const pbDocs = await Promise.all(players.map((p) => env.KOVA.get(`pb:${p.userId}`, 'json')));
+    const pbDocs = await Promise.all(players.map((p) => readJson(env, `pb:${p.userId}`)));
     let best = 0;
     let who = [];
     players.forEach((p, i) => {
@@ -2512,7 +2547,7 @@ async function announceRecords(env, user, improvements) {
     const { users } = await loadGroup(env);
     const meName = (users.find((u) => u.userId === user.uid) || {}).displayName || user.name;
     const others = users.filter((u) => u.userId !== user.uid);
-    const docs = await Promise.all(others.map((u) => env.KOVA.get(`pb:${u.userId}`, 'json')));
+    const docs = await Promise.all(others.map((u) => readJson(env, `pb:${u.userId}`)));
 
     for (const imp of improvements.slice(0, 5)) {
       const victims = [];
@@ -2580,27 +2615,39 @@ export default {
   async scheduled(event, env, ctx) {
     // 09:30 UTC = 03:30 Denver in summer: the Streak Shield sweep, after the
     // 3h night grace window has fully closed
+    // Each job stands on its own. They used to be awaited in a row, so the
+    // first one to throw cancelled every job after it: on 2026-12-14 a single
+    // unparsable vault took the roster sweep and the trial turnover down with
+    // the shield sweep. A failure is now logged and the morning continues.
+    const runAll = async (jobs) => {
+      for (const [name, job] of jobs) {
+        try { await job(); }
+        catch (err) { console.error(`[cron] ${name} failed: ${(err && err.stack) || err}`); }
+      }
+    };
     if (event.cron === '30 9 * * *') {
-      ctx.waitUntil((async () => {
-        await shieldSweep(env);
+      ctx.waitUntil(runAll([
+        ['shield sweep', () => shieldSweep(env)],
         // the roster sweep runs after the shield sweep so a shield-covered
         // day is already a rest day and does not count as silence
-        await rosterSweep(env);
+        ['roster sweep', () => rosterSweep(env)],
         // trials ride the chain windows: on a window's first morning the one
         // that just closed resolves and the queued one is announced
-        await trialTurnover(env);
-      })());
+        ['trial turnover', () => trialTurnover(env)],
+      ]));
       return;
     }
-    ctx.waitUntil((async () => {
+    ctx.waitUntil(runAll([
       // once a day we pull fresh avatars/names (a change made in Discord
       // arrives without a re-login)
-      await refreshProfiles(env);
-      // the auto-digest can be muted with a flag, no redeploy:
-      // flag:digest = {"enabled":false}. The manual button in the admin panel always works.
-      const flag = await env.KOVA.get('flag:digest', 'json');
-      if (flag && flag.enabled === false) return;
-      await postDigest(env);
-    })());
+      ['profile refresh', () => refreshProfiles(env)],
+      ['digest', async () => {
+        // the auto-digest can be muted with a flag, no redeploy:
+        // flag:digest = {"enabled":false}. The manual button in the admin panel always works.
+        const flag = await readJson(env, 'flag:digest');
+        if (flag && flag.enabled === false) return;
+        await postDigest(env);
+      }],
+    ]));
   },
 };
