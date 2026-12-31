@@ -1446,9 +1446,7 @@ async function handleApi(request, env, url, cors, ctx) {
   if (path === '/api/playlist' && request.method === 'PUT') {
     if (!user.admin) return json({ error: 'Admin only' }, 403, cors);
     const body = await request.json().catch(() => null);
-    if (!body || !Array.isArray(body.scenarios) || !body.scenarios.length) {
-      return json({ error: 'scenarios is required' }, 400, cors);
-    }
+    if (!body) return json({ error: 'A JSON body is required' }, 400, cors);
 
     // The game's own playlist file, kept verbatim so the desktop app can put
     // it straight into KovaaK's (2026-11-23). This is what ends share codes:
@@ -1464,6 +1462,13 @@ async function handleApi(request, env, url, cors, ctx) {
       }
       if (JSON.stringify(gf).length > 64 * 1024) return json({ error: 'gameFile is too big' }, 400, cors);
       gameFile = gf;
+    }
+
+    // Either source will do. This used to demand body.scenarios before even
+    // looking at the gameFile, which a gameFile then overrode anyway, so a
+    // publish carrying only the game's own file was refused (2026-12-31).
+    if (!gameFile && (!Array.isArray(body.scenarios) || !body.scenarios.length)) {
+      return json({ error: 'scenarios or gameFile is required' }, 400, cors);
     }
 
     const source = gameFile
